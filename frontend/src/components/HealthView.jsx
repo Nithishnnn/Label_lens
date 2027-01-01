@@ -15,8 +15,8 @@ export default function HealthView({ auditData }) {
   }
 
   const health = auditData.health_report || {};
-  const score = health.health_score ?? 0;
-  const tier = health.hazard_tier || 'Low Risk';
+  const score = health.health_score ?? '—';
+  const tier = health.hazard_tier || (health.overall_risk ? `${health.overall_risk} Risk` : 'Not Evaluated');
   const highNutrients = health.high_nutrients || [];
   const cohorts = health.demographic_alerts || [];
   const nutrition = auditData.parsed_label?.nutrition_facts || {};

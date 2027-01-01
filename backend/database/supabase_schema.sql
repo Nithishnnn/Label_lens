@@ -1,4 +1,11 @@
 -- ==============================================================================
+-- DEPRECATED LEGACY REFERENCE — DO NOT RUN UNRESTRICTED PUBLIC POLICIES
+-- Use the authoritative, RLS-hardened migrations instead:
+--   1. supabase/migrations/20261226000001_labellens_core_schema.sql
+--   2. supabase/migrations/20261226000002_labellens_rls_and_storage.sql
+-- ==============================================================================
+
+-- ==============================================================================
 -- LabelLens Supabase PostgreSQL Schema
 -- Tables: audits, complaints, profiles
 -- Storage: product-labels

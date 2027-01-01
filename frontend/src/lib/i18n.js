@@ -394,23 +394,23 @@ export function generateLocalizedSummaryText(auditData, lang = 'en') {
   const pName = cleanProductName(rawPName, brand);
   const score = auditData.compliance_result?.score || auditData.structured_inspection?.compliance_score || 0;
   
-  const detected = cSum.detected_items && cSum.detected_items.length > 0
+  const detected = Array.isArray(cSum.detected_items)
     ? cSum.detected_items
-    : ['Product Name', 'Brand', 'Ingredients List', 'Nutrition Table', 'Veg Logo', 'FSSAI License'];
-  
-  const missing = cSum.missing_items && cSum.missing_items.length > 0
+    : [];
+
+  const missing = Array.isArray(cSum.missing_items)
     ? cSum.missing_items
-    : (auditData.compliance_result?.missing_information?.map(m => m.field_name || m) || ['Manufacturing Date', 'Best Before Date']);
-    
+    : (auditData.compliance_result?.missing_information?.map(m => m.field_name || m) || []);
+
   const healthHighlights = cSum.health_highlights || {
-    sugar: 'High',
-    fat: 'Moderate',
-    sodium: 'Safe',
-    allergens_summary: 'Contains Wheat, Milk Solids'
+    sugar: 'Not Detected',
+    fat: 'Not Detected',
+    sodium: 'Not Detected',
+    allergens_summary: 'Not Detected'
   };
-  
-  const consumerAdvice = cSum.consumer_advice || 'Suitable for vegetarians. Contains added sugars; consume in moderation.';
-  const recommendation = cSum.recommendation || (missing.length > 0 ? 'Packaging should include the missing mandatory declarations before commercial distribution.' : 'Packaging satisfies mandatory FSSAI statutory requirements.');
+
+  const consumerAdvice = cSum.consumer_advice || 'No automated dietary advisory available yet. Ensure clear packaging photos are uploaded.';
+  const recommendation = cSum.recommendation || (missing.length > 0 ? 'Packaging should include the missing mandatory declarations before commercial distribution.' : 'Review full report for statutory details.');
 
   if (lang === 'en') {
     return `Product Overview
@@ -588,8 +588,10 @@ export function generateSpokenScript(auditData, lang = 'en') {
   const score = auditData.compliance_result?.score || 0;
   const status = auditData.compliance_result?.status || 'Needs Review';
   const violations = auditData.compliance_result?.violations || [];
-  const healthTier = auditData.health_report?.hazard_tier || 'Low Risk';
-  const warnings = auditData.health_report?.critical_warnings || [];
+  const healthTier = auditData.health_report?.hazard_tier || (auditData.health_report?.overall_risk ? `${auditData.health_report.overall_risk} Risk` : 'Not Evaluated');
+  const warnings = (auditData.health_report?.critical_warnings || auditData.health_report?.warnings || [])
+    .map(w => (typeof w === 'string' ? w : `${w.ingredient || ''} ${w.risk || ''}`.trim()))
+    .filter(Boolean);
 
   if (lang === 'hi') {
     let script = `लेबल लेंस खाद्य सुरक्षा रिपोर्ट। उत्पाद: ${pName}${brand ? ` ब्रांड ${brand}` : ''}। `;

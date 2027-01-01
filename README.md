@@ -12,6 +12,51 @@
 
 ---
 
+## 🔐 0. Supabase Full-Stack Setup (React + Vite + Starlette Backend)
+
+### Environment Files
+1. Copy `frontend/.env.example` → `frontend/.env`:
+   - `VITE_SUPABASE_URL=https://vlrwpixyymrsfcyleqmw.supabase.co`
+   - `VITE_SUPABASE_PUBLISHABLE_KEY=<your publishable key>`
+   - `VITE_API_BASE_URL=http://127.0.0.1:8000`
+   - **Never** put `SUPABASE_SECRET_KEY` in `frontend/.env`.
+2. Copy `backend/.env.example` → `backend/.env`:
+   - `SUPABASE_URL=https://vlrwpixyymrsfcyleqmw.supabase.co`
+   - `SUPABASE_PUBLISHABLE_KEY=<your publishable key>`
+   - `SUPABASE_SECRET_KEY=<your secret key>` (server-side only)
+   - `SUPABASE_JWT_SECRET=<optional legacy HS256 secret>`
+   - `GEMINI_API_KEY=<your Google Gemini API key>` (server-side only; never put in `frontend/.env`)
+   - `GEMINI_MODEL=gemini-3.5-flash-lite`
+   - `OCR_LANGS=en` (set `en,ta` to enable optional Tamil + English OCR pass)
+
+### Apply Database Migrations & RLS Policies
+Open **Supabase Dashboard → SQL Editor** and run in order:
+1. [`supabase/migrations/20261226000001_labellens_core_schema.sql`](supabase/migrations/20261226000001_labellens_core_schema.sql)
+2. [`supabase/migrations/20261226000002_labellens_rls_and_storage.sql`](supabase/migrations/20261226000002_labellens_rls_and_storage.sql)
+
+Storage buckets (all **private**, per-user folder isolation `USER_ID/SCAN_ID/...`):
+- `food-label-images` (10 MB; JPEG/PNG/WebP)
+- `product-images` (10 MB; JPEG/PNG/WebP)
+- `analysis-reports` (20 MB; PDF/JSON/CSV/TXT)
+- `user-avatars` (5 MB; JPEG/PNG/WebP)
+
+### Run Backend & Frontend (PowerShell)
+**Terminal 1 — Backend API (`http://127.0.0.1:8000`):**
+```powershell
+cd D:\label_lens\Label_Lens
+.\.venv311\Scripts\Activate.ps1
+python backend\run_server.py
+```
+
+**Terminal 2 — React Frontend (`http://localhost:3000`):**
+```powershell
+cd D:\label_lens\Label_Lens\frontend
+npm install
+npm run dev
+```
+
+---
+
 ## 📌 1. Project Overview & Part 9 Scope
 
 **LabelLens** is a final year engineering project designed to audit packaged food labels for statutory compliance, nutritional transparency, and consumer health safety.
@@ -72,8 +117,8 @@ User Uploads Packaging Photos (Front & Back)
    (Sub-30ms Cosine Search over 2,241 Statutory Gazette Chunks)
                   │
                   ▼
-   [Part 6] Dual-Engine AI Compliance Reasoner
-   (Ollama Qwen 2.5/Llama 3.1 + Grounded Statutory Prohibitions Engine)
+   [Part 6] Google Gemini Multimodal Compliance Reasoner
+   (google-genai SDK + Grounded Statutory Prohibitions Engine)
                   │
                   ▼
    [Part 7] Physiological Health Risk & Additive Engine

@@ -1,72 +1,117 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { supabase, isSupabaseConfigured, signInWithEmail, signUpWithEmail, signOutUser } from '../lib/supabase';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import {
+  supabase,
+  isSupabaseConfigured,
+  signInWithEmail,
+  signUpWithEmail,
+  signOutUser,
+  sendPasswordResetEmail,
+  updateUserPassword
+} from '../lib/supabase';
 
 const AuthContext = createContext();
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
   const [activePortalTab, setActivePortalTab] = useState('consumer'); // 'consumer' | 'officer'
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
+
+  const loadUserProfile = useCallback(async (authUser) => {
+    if (!supabase || !authUser?.id) {
+      setProfile(null);
+      return;
+    }
+    try {
+      const { data } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
+      if (data) {
+        setProfile(data);
+      } else {
+        setProfile(null);
+      }
+    } catch {
+      setProfile(null);
+    }
+  }, []);
 
   useEffect(() => {
-    async function initAuth() {
-      // Clean out any legacy demo user
-      localStorage.removeItem('labellens_demo_user');
+    let subscription = null;
 
-      // 1. Check real saved user session in localStorage
-      const stored = localStorage.getItem('labellens_auth_user');
-      if (stored) {
-        try {
-          setUser(JSON.parse(stored));
-        } catch (e) {
+    async function initAuth() {
+      // Remove legacy unauthenticated/demo caches
+      localStorage.removeItem('labellens_demo_user');
+      localStorage.removeItem('labellens_registered_users');
+
+      if (!isSupabaseConfigured || !supabase) {
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const { data: { session: currentSession } } = await supabase.auth.getSession();
+        if (currentSession?.user) {
+          setSession(currentSession);
+          setUser(currentSession.user);
+          await loadUserProfile(currentSession.user);
+        } else {
+          setSession(null);
+          setUser(null);
+          setProfile(null);
           localStorage.removeItem('labellens_auth_user');
         }
-      }
 
-      // 2. Check Supabase session if configured
-      if (isSupabaseConfigured && supabase) {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session) {
-            setSession(session);
-            setUser(session.user);
-            localStorage.setItem('labellens_auth_user', JSON.stringify(session.user));
+        const authListener = supabase.auth.onAuthStateChange((event, nextSession) => {
+          if (event === 'PASSWORD_RECOVERY') {
+            setPasswordRecovery(true);
           }
-
-          const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-            if (session) {
-              setSession(session);
-              setUser(session.user);
-              localStorage.setItem('labellens_auth_user', JSON.stringify(session.user));
-            }
-          });
-
-          setLoading(false);
-          return () => subscription.unsubscribe();
-        } catch (err) {
-          console.warn('Supabase auth initialization:', err);
-        }
+          if (nextSession?.user) {
+            setSession(nextSession);
+            setUser(nextSession.user);
+            loadUserProfile(nextSession.user);
+          } else if (event === 'SIGNED_OUT') {
+            setSession(null);
+            setUser(null);
+            setProfile(null);
+            setPasswordRecovery(false);
+            localStorage.removeItem('labellens_auth_user');
+          }
+        });
+        subscription = authListener.data.subscription;
+      } catch (err) {
+        console.warn('Supabase auth initialization warning:', err);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     }
 
     initAuth();
-  }, []);
+    return () => {
+      if (subscription) subscription.unsubscribe();
+    };
+  }, [loadUserProfile]);
 
-  // Determine active role based strictly on actual logged in user
-  const rawRole = (user?.user_metadata?.role || '').toLowerCase();
-  const isOfficer = !!user && (rawRole === 'officer' || rawRole.includes('auditor') || rawRole.includes('inspector') || rawRole.includes('officer') || rawRole.includes('admin'));
+  // Authoritative role from database profile first, then user metadata
+  const rawRole = (profile?.role || user?.user_metadata?.role || '').toLowerCase();
+  const isOfficer =
+    Boolean(user) &&
+    (rawRole.includes('officer') || rawRole.includes('auditor') || rawRole.includes('inspector') || rawRole.includes('admin'));
   const isConsumer = !isOfficer;
-  const role = isOfficer ? 'officer' : (user ? 'consumer' : 'guest');
+  const role = isOfficer ? 'officer' : user ? 'consumer' : 'guest';
 
   const login = async (email, password) => {
     const res = await signInWithEmail(email, password);
-    if (!res.error && res.data?.user) {
+    if (!res.error && res.data?.session && res.data?.user) {
+      setSession(res.data.session);
       setUser(res.data.user);
-      localStorage.setItem('labellens_auth_user', JSON.stringify(res.data.user));
+      await loadUserProfile(res.data.user);
       setAuthModalOpen(false);
     }
     return res;
@@ -74,20 +119,31 @@ export function AuthProvider({ children }) {
 
   const signup = async (email, password, fullName, organization, userRole) => {
     const res = await signUpWithEmail(email, password, fullName, organization, userRole);
-    if (!res.error && res.data?.user) {
+    if (!res.error && res.data?.session && res.data?.user) {
+      setSession(res.data.session);
       setUser(res.data.user);
-      localStorage.setItem('labellens_auth_user', JSON.stringify(res.data.user));
+      await loadUserProfile(res.data.user);
       setAuthModalOpen(false);
+    }
+    return res;
+  };
+
+  const resetPassword = async (email) => sendPasswordResetEmail(email);
+
+  const updatePassword = async (newPassword) => {
+    const res = await updateUserPassword(newPassword);
+    if (!res.error) {
+      setPasswordRecovery(false);
     }
     return res;
   };
 
   const logout = async () => {
     await signOutUser();
-    localStorage.removeItem('labellens_auth_user');
-    localStorage.removeItem('labellens_demo_user');
     setUser(null);
     setSession(null);
+    setProfile(null);
+    setPasswordRecovery(false);
   };
 
   const openAuth = (mode = 'login', portal = 'consumer') => {
@@ -99,11 +155,15 @@ export function AuthProvider({ children }) {
   const value = {
     user,
     session,
+    profile,
+    accessToken: session?.access_token || null,
+    refreshProfile: () => loadUserProfile(user),
     role,
     isOfficer,
     isConsumer,
     loading,
     isSupabaseConfigured,
+    passwordRecovery,
     authModalOpen,
     authMode,
     activePortalTab,
@@ -113,6 +173,8 @@ export function AuthProvider({ children }) {
     openAuth,
     login,
     signup,
+    resetPassword,
+    updatePassword,
     logout
   };
 

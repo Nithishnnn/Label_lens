@@ -224,6 +224,9 @@ export default function ScannerStation({ onAuditComplete, currentAudit, onNaviga
         const newUrl = URL.createObjectURL(blob);
         setPanels(prev => prev.map(p => {
           if (p.id === editingPanelId) {
+            if (p.previewUrl && p.previewUrl.startsWith('blob:')) {
+              try { URL.revokeObjectURL(p.previewUrl); } catch (e) {}
+            }
             return {
               ...p,
               file: updatedFile,
@@ -232,6 +235,7 @@ export default function ScannerStation({ onAuditComplete, currentAudit, onNaviga
           }
           return p;
         }));
+        handleResetEditor();
       }
     }, 'image/jpeg', 0.95);
   };
@@ -255,6 +259,14 @@ export default function ScannerStation({ onAuditComplete, currentAudit, onNaviga
     }
   };
 
+  // Attach active camera stream whenever modal mounts
+  useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [cameraActive]);
+
   // Camera Management
   const startCamera = async (mode = facingMode) => {
     try {
@@ -265,11 +277,11 @@ export default function ScannerStation({ onAuditComplete, currentAudit, onNaviga
         video: { facingMode: mode, width: { ideal: 1920 }, height: { ideal: 1080 } }
       });
       streamRef.current = stream;
+      setCameraActive(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        videoRef.current.play();
+        videoRef.current.play().catch(() => {});
       }
-      setCameraActive(true);
     } catch (err) {
       console.warn('Camera error:', err);
       fileInputRef.current?.click();

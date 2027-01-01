@@ -9,26 +9,23 @@ Description:
     standards to produce structured, explainable compliance determinations.
     
     Architecture:
-    1. Primary Path: Local LLM Inference via Ollama (Qwen 2.5 / Llama 3.1)
-       - Connects to http://localhost:11434/api/generate with JSON constraint.
-       - Validates LLM reasoning via Pydantic v2 schemas.
-    2. Resilient Fallback: Statutory Grounded Compliance Evaluator
-       - If Ollama is offline or model is not pulled, executes deterministic,
-         grounded statutory analysis based on retrieved FSSAI clauses.
-       - Guarantees continuous availability and testing reliability.
+    1. Primary Path: Google Gemini API via official `google-genai` SDK
+       (using GEMINI_API_KEY and GEMINI_MODEL from backend/.env).
+       Validates structured responses against Pydantic v2 schemas.
+    2. Resilient Fallback: Grounded FSSAI Rule Engine
+       Executes deterministic statutory analysis when Gemini is unavailable
+       or unconfigured. Never fabricates missing label information.
 ==============================================================================
 """
 
 import os
 import re
 import json
-import time
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, Union, List
 
-import requests
 from pydantic import ValidationError
 from dotenv import load_dotenv
 
@@ -52,39 +49,7 @@ from src.prompt_builder import PromptBuilder
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("ComplianceEngine")
 
-DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-DEFAULT_MODEL = os.environ.get("COMPLIANCE_MODEL", "qwen2.5")
-
-
-_OLLAMA_STATUS_CACHE = {"status": None, "timestamp": 0.0}
-
-def is_ollama_available(url: str = DEFAULT_OLLAMA_URL, timeout: float = 0.4) -> bool:
-    """Checks whether the Ollama local inference server is responding, with a 5s cache."""
-    now = time.time()
-    if _OLLAMA_STATUS_CACHE["status"] is not None and (now - _OLLAMA_STATUS_CACHE["timestamp"]) < 5.0:
-        return _OLLAMA_STATUS_CACHE["status"]
-
-    try:
-        r = requests.get(f"{url.rstrip('/')}/api/tags", timeout=timeout)
-        is_up = (r.status_code == 200)
-    except Exception:
-        is_up = False
-
-    _OLLAMA_STATUS_CACHE["status"] = is_up
-    _OLLAMA_STATUS_CACHE["timestamp"] = now
-    return is_up
-
-
-def get_available_ollama_models(url: str = DEFAULT_OLLAMA_URL) -> List[str]:
-    """Retrieves list of locally downloaded models in Ollama."""
-    try:
-        r = requests.get(f"{url.rstrip('/')}/api/tags", timeout=2.0)
-        if r.status_code == 200:
-            models_data = r.json().get("models", [])
-            return [m.get("name") for m in models_data if "name" in m]
-    except Exception:
-        pass
-    return []
+DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
 def clean_llm_json(raw_text: str) -> str:
@@ -111,24 +76,10 @@ class AIComplianceEngine:
     def __init__(
         self,
         model_name: str = DEFAULT_MODEL,
-        ollama_url: str = DEFAULT_OLLAMA_URL,
         temperature: float = 0.0,
-        request_timeout: int = 60
+        request_timeout: int = 45
     ):
-        """
-        Parameters:
-        -----------
-        model_name : str
-            Target LLM identifier ('qwen2.5', 'llama3.1', etc.).
-        ollama_url : str
-            Ollama REST API base URL.
-        temperature : float
-            Sampling temperature (0.0 for deterministic legal analysis).
-        request_timeout : int
-            HTTP timeout in seconds for LLM generation.
-        """
         self.model_name = model_name
-        self.ollama_url = ollama_url.rstrip("/")
         self.temperature = temperature
         self.request_timeout = request_timeout
 
@@ -141,67 +92,65 @@ class AIComplianceEngine:
         """
         Executes end-to-end compliance analysis.
         Priority:
-        1. Cloud-based Google Gemini LLM Reasoning (Using provided GEMINI_API_KEY).
-        2. Fallback to Grounded Analytical Statutory Reasoning Engine (2,241 FSSAI clauses).
+        1. Google Gemini API via official `google-genai` SDK (when GEMINI_API_KEY configured).
+        2. Grounded Analytical Statutory Rule Engine fallback (deterministic, zero hallucination).
         """
         prod_name = label_data.get('product_information', {}).get('product_name', 'Product')
         logger.info(f"Starting compliance analysis for '{prod_name}'...")
 
-        # 1. Build Grounded Prompts with retrieved FSSAI regulatory context
         prompts = PromptBuilder.build_audit_prompt(
             label_data=label_data,
             retrieved_regulations=retrieved_regulations
         )
 
-        # 2. Primary Path: Cloud-based Google Gemini LLM Reasoning
-        gemini_key = os.environ.get("GEMINI_API_KEY")
-        if gemini_key:
-            gemini_result = self._call_gemini_api(prompts)
+        # 1. Primary Path: Google Gemini via official google-genai SDK
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if gemini_key and not gemini_key.startswith("YOUR_"):
+            gemini_result = self._call_gemini_sdk(prompts, model_override=model_override)
             if gemini_result:
-                logger.info(f"Google Gemini Cloud LLM reasoning successful. Status: {gemini_result.status}, Score: {gemini_result.score}")
+                logger.info(
+                    f"Google Gemini reasoning successful. Status: {gemini_result.status}, Score: {gemini_result.score}"
+                )
                 return gemini_result
-            logger.warning("Google Gemini call returned None, falling back to grounded statutory reasoning engine.")
+            logger.warning("Google Gemini compliance call failed; falling back to grounded statutory rule engine.")
 
-        # 3. Grounded Analytical Statutory Reasoning Engine (Zero hallucination fallback)
-        fallback_result = self._grounded_statutory_evaluation(
-            label_data, 
-            retrieved_regulations, 
-            model_label="FSSAI Compliance Engine"
+        # 2. Grounded Analytical Statutory Rule Engine fallback
+        return self._grounded_statutory_evaluation(
+            label_data,
+            retrieved_regulations,
+            model_label="FSSAI Grounded Rule Engine"
         )
-        return fallback_result
 
-    def _call_gemini_api(self, prompts: Dict[str, str]) -> Optional[ComplianceResult]:
-        """Calls Google Gemini Cloud API natively using provided GEMINI_API_KEY."""
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
+    def _call_gemini_sdk(
+        self,
+        prompts: Dict[str, str],
+        model_override: Optional[str] = None
+    ) -> Optional[ComplianceResult]:
+        """Calls Google Gemini API using the official `google-genai` SDK."""
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key or api_key.startswith("YOUR_"):
             return None
 
-        model = os.environ.get("GEMINI_MODEL", "gemini-1.5-flash")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-
-        payload = {
-            "system_instruction": {
-                "parts": [{"text": prompts["system_prompt"]}]
-            },
-            "contents": [
-                {"parts": [{"text": prompts["user_prompt"]}]}
-            ],
-            "generationConfig": {
-                "response_mime_type": "application/json",
-                "temperature": self.temperature
-            }
-        }
-
-        logger.info(f"Dispatching audit request to Google Gemini API ({model})...")
+        model = model_override or os.environ.get("GEMINI_MODEL", self.model_name) or "gemini-3.5-flash-lite"
         try:
-            res = requests.post(url, json=payload, timeout=min(self.request_timeout, 35))
-            res.raise_for_status()
-            res_data = res.json()
-            raw_text = res_data["candidates"][0]["content"]["parts"][0]["text"]
+            from google import genai
+            from google.genai import types as genai_types
+
+            client = genai.Client(api_key=api_key)
+            resp = client.models.generate_content(
+                model=model,
+                contents=prompts["user_prompt"],
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=prompts["system_prompt"],
+                    temperature=self.temperature,
+                    response_mime_type="application/json",
+                    http_options=genai_types.HttpOptions(timeout=int(self.request_timeout * 1000)),
+                ),
+            )
+            raw_text = getattr(resp, "text", "") or ""
             cleaned = clean_llm_json(raw_text)
             parsed = json.loads(cleaned)
 
-            # Normalize JSON fields for Pydantic ComplianceResult
             raw_status = str(parsed.get("status", "Needs Review")).upper()
             if "NON-COMPLIANT" in raw_status or "POTENTIALLY NON" in raw_status or "BREACH" in raw_status:
                 status = "Potentially Non-Compliant"
@@ -213,73 +162,32 @@ class AIComplianceEngine:
                 status = "Needs Review"
             parsed["status"] = status
 
-            # Map score
             if "score" not in parsed or parsed["score"] is None:
-                parsed["score"] = parsed.get("compliance_score") or (85 if status == "Compliant" else 55 if status == "Needs Review" else 30)
+                parsed["score"] = parsed.get("compliance_score") or 50
             try:
-                parsed["score"] = float(parsed["score"])
+                parsed["score"] = max(0, min(100, int(round(float(parsed["score"])))))
             except Exception:
-                parsed["score"] = 65.0
+                parsed["score"] = 50
 
-            # Map reasoning
             if not parsed.get("reasoning"):
                 summary = parsed.get("audit_summary") or parsed.get("summary") or ""
                 recs = parsed.get("recommendations")
                 rec_text = "\n".join([f"• {r}" for r in recs]) if isinstance(recs, list) else str(recs or "")
-                parsed["reasoning"] = f"{summary}\n\nRegulatory Guidance:\n{rec_text}".strip()
+                parsed["reasoning"] = f"{summary}\n\nRegulatory Guidance:\n{rec_text}".strip() or "Evaluated against FSSAI standards."
 
-            # Ensure collections exist
-            if "violations" not in parsed or not isinstance(parsed["violations"], list):
-                parsed["violations"] = []
-            if "warnings" not in parsed or not isinstance(parsed["warnings"], list):
-                parsed["warnings"] = []
-            if "matched_rules" not in parsed or not isinstance(parsed["matched_rules"], list):
-                parsed["matched_rules"] = []
-            if "missing_information" not in parsed or not isinstance(parsed["missing_information"], list):
-                parsed["missing_information"] = []
+            for key in ("violations", "warnings", "matched_rules", "missing_information"):
+                if key not in parsed or not isinstance(parsed[key], list):
+                    parsed[key] = []
 
-            parsed["model_used"] = "FSSAI Compliance Engine"
+            parsed["model_used"] = f"Google Gemini ({model})"
             parsed["audit_timestamp"] = datetime.now(timezone.utc).isoformat()
-            parsed["confidence"] = parsed.get("confidence", 0.95)
+            parsed["confidence"] = max(0.0, min(1.0, float(parsed.get("confidence", 0.85))))
 
             return ComplianceResult.model_validate(parsed)
         except Exception as e:
-            logger.error(f"Gemini API inference failed: {e}", exc_info=True)
+            safe_err = re.sub(r"AQ\.[A-Za-z0-9._-]+|AIza[A-Za-z0-9_-]+", "[REDACTED]", str(e))[:220]
+            logger.error(f"Gemini SDK compliance inference failed ({type(e).__name__}): {safe_err}")
             return None
-
-    def _call_ollama(self, prompts: Dict[str, str], model: str) -> ComplianceResult:
-        """Sends grounded prompts to Ollama REST endpoint and validates response."""
-        endpoint = f"{self.ollama_url}/api/generate"
-        payload = {
-            "model": model,
-            "system": prompts["system_prompt"],
-            "prompt": prompts["user_prompt"],
-            "stream": False,
-            "format": "json",
-            "options": {
-                "temperature": self.temperature,
-                "top_p": 0.9,
-                "num_ctx": 4096
-            }
-        }
-
-        logger.info(f"Dispatching payload to Ollama at {endpoint} (timeout: {self.request_timeout}s)...")
-        response = requests.post(endpoint, json=payload, timeout=self.request_timeout)
-        response.raise_for_status()
-
-        res_json = response.json()
-        raw_response_text = res_json.get("response", "")
-
-        cleaned_text = clean_llm_json(raw_response_text)
-        parsed_dict = json.loads(cleaned_text)
-
-        # Attach metadata
-        parsed_dict["model_used"] = f"Ollama ({model})"
-        parsed_dict["audit_timestamp"] = datetime.now(timezone.utc).isoformat()
-
-        # Validate with Pydantic
-        validated_result = ComplianceResult.model_validate(parsed_dict)
-        return validated_result
 
     def _grounded_statutory_evaluation(
         self,
@@ -357,8 +265,8 @@ class AIComplianceEngine:
 
         # 1.3 Manufacturing & Expiry Dates
         dates = label_data.get("manufacturing_and_expiry", {})
-        mfg = dates.get("manufacturing_date") or label_data.get("manufacturing_date")
-        exp = dates.get("expiry_date") or label_data.get("expiry_date")
+        mfg = dates.get("manufacturing_date") or dates.get("date_of_manufacture") or label_data.get("manufacturing_date")
+        exp = dates.get("expiry_date") or dates.get("date_of_expiry") or dates.get("best_before") or label_data.get("expiry_date")
 
         if mfg and mfg != "Not Available":
             matched_rules.append(MatchedRule(
@@ -407,16 +315,20 @@ class AIComplianceEngine:
         # 2. CLAIMS INTEGRITY & CONTRADICTION AUDIT
         # ----------------------------------------------------------------------
         claims = [str(c).strip() for c in label_data.get("claims", []) if str(c).strip().lower() not in ["none declared", "not available", "none"]]
-        ingredients_str = " ".join([str(i).lower() for i in label_data.get("ingredients", [])])
-        ins_codes = [str(c).upper() for c in label_data.get("ins_additive_codes", []) if c != "Not Available"]
+        ingredients_str = " ".join([str(i).lower() for i in label_data.get("ingredients", []) if str(i).strip().lower() != "not available"])
+        ins_codes = [str(c).upper() for c in label_data.get("ins_additive_codes", []) if str(c).strip().lower() != "not available"]
 
-        preservative_ins = ["INS 200", "INS 202", "INS 210", "INS 211", "INS 220", "INS 223", "INS 282", "211", "223", "202"]
+        preservative_numbers = {"200", "202", "210", "211", "220", "223", "282"}
 
         for claim in claims:
             c_lower = claim.lower()
             # 2.1 Preservative Claim vs Ingredients
             if "preservative" in c_lower and ("no added" in c_lower or "without" in c_lower or "free" in c_lower):
-                has_preservative = any(p in ingredients_str or any(p in c for c in ins_codes) for p in preservative_ins)
+                has_preservative = any(
+                    re.search(rf"\b(?:ins\s*)?{p}\b", ingredients_str)
+                    or any(re.search(rf"\b(?:ins\s*)?{p}\b", c.lower()) for c in ins_codes)
+                    for p in preservative_numbers
+                )
                 if has_preservative:
                     violations.append(Violation(
                         issue=f"Front-of-pack claim '{claim}' directly contradicts ingredient list which contains chemical preservatives.",
@@ -554,7 +466,7 @@ class AIComplianceEngine:
         else:
             tox_lines.append("• Additive Profiling: No synthetic INS additive codes detected in the ingredient statement.")
 
-        sugar_val = nutri.get("added_sugars") or nutri.get("sugar") or nutri.get("sugars")
+        sugar_val = nutri.get("added_sugars") or nutri.get("total_sugars") or nutri.get("sugar") or nutri.get("sugars")
         sodium_val = nutri.get("sodium")
         fat_val = nutri.get("saturated_fat") or nutri.get("total_fat")
         

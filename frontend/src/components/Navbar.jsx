@@ -1,12 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import { 
-  ShieldCheck, Sun, Moon, LogIn, LogOut, 
-  User, ChevronDown, Shield, BadgeCheck, ShieldAlert
+import {
+  ShieldCheck, Sun, Moon, LogIn, LogOut,
+  User, ChevronDown, Shield, BadgeCheck, ShieldAlert, Menu
 } from 'lucide-react';
 
-export default function Navbar({ activeTab, setActiveTab }) {
+export default function Navbar({ activeTab, setActiveTab, onToggleMobileMenu = () => {} }) {
   const { 
     user, isOfficer, 
     openAuth, logout 
@@ -32,43 +32,53 @@ export default function Navbar({ activeTab, setActiveTab }) {
   const roleDisplay = isOfficer ? 'Food Safety Officer (Admin)' : (user ? 'Registered Consumer' : 'Public Access');
 
   return (
-    <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-[#0C2340]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/[0.1] px-4 sm:px-6 flex items-center justify-between transition-colors shadow-xs">
-      
-      {/* 1. Left: Brand Logo & Interactive Portal Pill (FSSAI Tricolor/Navy Theme) */}
-      <div 
-        className="flex items-center space-x-3 cursor-pointer select-none group" 
-        onClick={() => setActiveTab(isOfficer ? 'history' : 'dashboard')}
-      >
-        <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold shadow-sm border transition-transform group-hover:scale-105 ${
-          isOfficer 
-            ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30' 
-            : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-        }`}>
-          {isOfficer ? <Shield className="w-5 h-5 text-orange-500" /> : <ShieldCheck className="w-5 h-5 text-emerald-600" />}
-        </div>
-        <div>
-          <div className="flex items-center space-x-2">
-            <span className="font-extrabold text-base tracking-tight text-[#0C2340] dark:text-white">
-              LabelLens
-            </span>
-            <span className={`px-2 py-0.5 rounded-full text-xs font-bold border tracking-wide uppercase ${
-              isOfficer
-                ? 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30'
-                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-            }`}>
-              {isOfficer ? 'Officer Admin' : 'FSSAI Portal'}
-            </span>
+    <header className="no-print sticky top-0 z-30 h-16 bg-white/95 dark:bg-[#0C2340]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/[0.1] px-3 sm:px-6 flex items-center justify-between gap-2 transition-colors shadow-xs w-full min-w-0">
+
+      {/* 1. Left: Mobile Menu Toggle + Page Context (no duplicate logo on desktop) */}
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          type="button"
+          onClick={onToggleMobileMenu}
+          className="lg:hidden p-2 rounded-xl text-[#0C2340] dark:text-white hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
+          aria-label="Open navigation menu"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
+        {/* Mobile brand indicator (reuses single /labellens-logo.png) */}
+        <div
+          className="flex lg:hidden items-center gap-2 cursor-pointer select-none min-w-0"
+          onClick={() => setActiveTab(isOfficer ? 'history' : 'dashboard')}
+        >
+          <div className="bg-white rounded-md px-1 py-0.5 border border-slate-200 shrink-0">
+            <img src="/labellens-logo.png" alt="LabelLens" className="h-7 w-auto object-contain block" />
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-300 hidden md:block">
-            {isOfficer 
-              ? 'Consumer Complaints Review & Regulatory Action Center' 
-              : 'Food Label Compliance & Consumer Safety Verification'}
-          </p>
+        </div>
+
+        {/* Desktop main header brand mark + context (reuses single /labellens-logo.png) */}
+        <div className="hidden lg:flex items-center gap-2.5 min-w-0">
+          <div className="bg-white rounded-md px-1 py-0.5 border border-slate-200 shrink-0">
+            <img src="/labellens-logo.png" alt="LabelLens" className="h-6 w-auto object-contain block" />
+          </div>
+          <span className="text-sm font-bold text-[#0C2340] dark:text-white truncate">
+            {activeTab === 'dashboard' && 'Food Safety Dashboard'}
+            {activeTab === 'scanner' && 'Scan Food Label'}
+            {activeTab === 'compliance' && 'Product Inspection & FSSAI Comparison'}
+            {activeTab === 'complaints' && 'File Regulatory Complaint'}
+            {activeTab === 'history' && (isOfficer ? 'Consumer Complaints Docket' : 'Scan History & Reports')}
+            {activeTab === 'about' && 'About LabelLens'}
+          </span>
+          <span className="hidden xl:inline-block text-slate-300 dark:text-slate-600">|</span>
+          <span className="hidden xl:inline-block text-xs text-slate-500 dark:text-slate-300 truncate">
+            {isOfficer
+              ? 'Consumer Complaints Review & Regulatory Action Center'
+              : 'Plain-English FSSAI Verification for Consumers & Inspectors'}
+          </span>
         </div>
       </div>
 
-      {/* 2. Right Controls: Light/Dark Theme & User Profile (Search, Notifications, Settings REMOVED) */}
-      <div className="flex items-center space-x-2.5">
+      {/* 2. Right Controls: Light/Dark Theme & User Profile */}
+      <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
         
         {/* Light / Dark Mode Toggle */}
         <button

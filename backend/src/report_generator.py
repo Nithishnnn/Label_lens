@@ -45,7 +45,9 @@ from reportlab.platypus import (
 from reportlab.pdfgen import canvas
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_LOGO_PATH = PROJECT_ROOT / "assets" / "logo.png"
+REPO_ROOT = PROJECT_ROOT.parent
+SHARED_LOGO_PATH = REPO_ROOT / "frontend" / "public" / "labellens-logo.png"
+DEFAULT_LOGO_PATH = SHARED_LOGO_PATH if SHARED_LOGO_PATH.exists() else (PROJECT_ROOT / "assets" / "logo.png")
 DEFAULT_REPORTS_DIR = PROJECT_ROOT / "reports"
 DEFAULT_REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -257,7 +259,8 @@ class ReportGenerator:
         # ======================================================================
         header_data = []
         if self.logo_path.exists():
-            logo_img = Image(str(self.logo_path), width=150, height=40)
+            # Keep 3:2 aspect ratio matching frontend/public/labellens-logo.png (1536x1024)
+            logo_img = Image(str(self.logo_path), width=114, height=76)
             logo_img.hAlign = 'LEFT'
         else:
             logo_img = Paragraph("<b>LabelLens</b>", self.styles["ReportTitle"])
@@ -283,10 +286,12 @@ class ReportGenerator:
         # ======================================================================
         # 2. EXECUTIVE AUDIT VERDICT CARD
         # ======================================================================
-        comp_status = c_dict.get("status", "Under Review")
-        comp_score = c_dict.get("score", 0)
-        health_risk = h_dict.get("overall_risk", "Unclassified")
-        health_score = h_dict.get("health_score", 0)
+        comp_status = str(c_dict.get("status") or c_dict.get("overall_status") or "Under Review")
+        comp_score = c_dict.get("score") if c_dict.get("score") is not None else c_dict.get("compliance_score")
+        comp_score_display = f"{comp_score}/100" if comp_score is not None else "Not Evaluated"
+        health_risk = str(h_dict.get("overall_risk") or h_dict.get("overall_health_risk") or "Unclassified")
+        health_score = h_dict.get("health_score")
+        health_score_display = f"{health_score}/100" if health_score is not None else "Not Evaluated"
 
         # Color badges
         comp_bg = "#DCFCE7" if comp_status == "Compliant" else ("#FEF3C7" if comp_status == "Needs Review" else "#FEE2E2")
@@ -303,13 +308,13 @@ class ReportGenerator:
             [
                 Paragraph(
                     f"<font size=12 color='{comp_fg}'><b>{comp_status.upper()}</b></font><br/>"
-                    f"<font size=9>Compliance Score: <b>{comp_score}/100</b></font><br/>"
+                    f"<font size=9>Compliance Score: <b>{comp_score_display}</b></font><br/>"
                     f"<font size=7.5 color='#64748B'>Violations: {len(c_dict.get('violations', []))} | Warnings: {len(c_dict.get('warnings', []))}</font>",
                     ParagraphStyle("CBody", parent=self.styles["CustomBody"], alignment=1, leading=14)
                 ),
                 Paragraph(
                     f"<font size=12 color='{health_fg}'><b>{health_risk.upper()} HAZARD</b></font><br/>"
-                    f"<font size=9>Health Score: <b>{health_score}/100</b></font><br/>"
+                    f"<font size=9>Health Score: <b>{health_score_display}</b></font><br/>"
                     f"<font size=7.5 color='#64748B'>Critical Nutrients: {len(h_dict.get('high_nutrients', []))} | Alerts: {len(h_dict.get('demographic_alerts', []))}</font>",
                     ParagraphStyle("HBody", parent=self.styles["CustomBody"], alignment=1, leading=14)
                 )

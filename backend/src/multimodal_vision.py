@@ -123,11 +123,12 @@ def verify_with_gemini_vision(
         return None
 
     api_key = os.getenv("GEMINI_API_KEY") or GEMINI_API_KEY
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL)
     if not api_key:
         logger.warning("GEMINI_API_KEY is not configured.")
         return None
 
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
 
     parts = [
         {"text": VISION_SYSTEM_PROMPT},
@@ -198,16 +199,25 @@ def synthesize_fallback_structured_inspection(
     dates = parsed_label.get("manufacturing_and_expiry", {})
     nutr = parsed_label.get("nutritional_information", {})
     p100 = nutr.get("per_100g", {})
+    flat_nutr = parsed_label.get("nutrition_facts", {})
 
-    product_name = p_info.get("product_name") or "Food Product"
-    brand_name = p_info.get("brand_name") or ""
-    fssai_lic = reg.get("fssai_license_number")
-    mfg_date = dates.get("date_of_manufacture")
-    exp_date = dates.get("date_of_expiry") or dates.get("best_before")
-    batch_num = dates.get("batch_number")
-    net_qty = p_info.get("net_quantity")
+    def _valid(val):
+        if val is None:
+            return None
+        s = str(val).strip()
+        if not s or s.lower() in ("not available", "not declared", "none declared", "none", "null"):
+            return None
+        return s
 
-    # 1. Structure Nutrition Table (Problem 3: Structured key-value JSON)
+    product_name = _valid(p_info.get("product_name")) or "Not Detected"
+    brand_name = _valid(p_info.get("brand_name")) or ""
+    fssai_lic = _valid(reg.get("fssai_license_number"))
+    mfg_date = _valid(dates.get("manufacturing_date") or dates.get("date_of_manufacture"))
+    exp_date = _valid(dates.get("expiry_date") or dates.get("date_of_expiry") or dates.get("best_before"))
+    batch_num = _valid(dates.get("batch_number"))
+    net_qty = _valid(p_info.get("net_quantity"))
+
+    # 1. Structure Nutrition Table (strictly from detected values)
     nutrition_table = {}
     if p100:
         if "energy_kcal" in p100:
@@ -226,6 +236,24 @@ def synthesize_fallback_structured_inspection(
             nutrition_table["Saturated Fat"] = f"{p100['saturated_fat_g']} g"
         if "sodium_mg" in p100:
             nutrition_table["Sodium"] = f"{p100['sodium_mg']} mg"
+    elif isinstance(flat_nutr, dict) and flat_nutr:
+        key_map = {
+            "energy": "Energy",
+            "protein": "Protein",
+            "carbohydrates": "Total Carbohydrates",
+            "total_sugars": "Total Sugars",
+            "added_sugars": "Added Sugars",
+            "dietary_fiber": "Dietary Fiber",
+            "total_fat": "Total Fat",
+            "saturated_fat": "Saturated Fat",
+            "trans_fat": "Trans Fat",
+            "cholesterol": "Cholesterol",
+            "sodium": "Sodium",
+        }
+        for src_key, dst_label in key_map.items():
+            val = _valid(flat_nutr.get(src_key))
+            if val:
+                nutrition_table[dst_label] = val
 
     # If empty, parse directly from OCR lines
     if not nutrition_table:
@@ -249,20 +277,24 @@ def synthesize_fallback_structured_inspection(
             if m_sod and "Sodium" not in nutrition_table:
                 nutrition_table["Sodium"] = f"{m_sod.group(1)} mg"
 
-    # 2. Structure Ingredients List as Array (Problem 4: Array of ingredients)
+    # 2. Structure Ingredients List as Array (zero fabrication)
     raw_ing = parsed_label.get("ingredients_analysis", {}).get("extracted_ingredients", [])
     if not raw_ing:
+        parser_ings = parsed_label.get("ingredients", [])
+        if isinstance(parser_ings, list):
+            raw_ing = [i for i in parser_ings if _valid(i)]
+    if not raw_ing and ocr_text:
         # Regex search for Ingredients section in OCR
         match_ing = re.search(r"ingredients?[:\s]+(.*?)(?:\.|\n\n|nutrition|mfg|best before|$)", ocr_text, re.I | re.DOTALL)
         if match_ing:
             items = re.split(r"[,;•\n\r]+", match_ing.group(1))
             raw_ing = [i.strip(" .()") for i in items if len(i.strip()) > 2 and not any(k in i.lower() for k in ["ingredients", "contains"])]
-    ingredients_list = raw_ing if raw_ing else [
-        "Refined Wheat Flour", "Sugar", "Edible Vegetable Oil", "Invert Sugar Syrup", 
-        "Milk Solids", "Leavening Agents", "Salt", "Emulsifier INS 322"
-    ]
+    ingredients_list = raw_ing
 
-    # 3. Barcodes & Symbols from Computer Vision (Problem 1, 2, 11, 12)
+    raw_allergens = parsed_label.get("ingredients_analysis", {}).get("allergens") or parsed_label.get("allergens") or []
+    allergens_list = [a for a in raw_allergens if _valid(a)] if isinstance(raw_allergens, list) else []
+
+    # Check for Veg/Non-Veg logo flags in fallback
     barcode_data = cv_objects.get("barcodes", {})
     symbol_data = cv_objects.get("symbols", {})
 
@@ -270,11 +302,11 @@ def synthesize_fallback_structured_inspection(
     non_veg_detected = symbol_data.get("non_veg_symbol", {}).get("detected", False)
     barcode_val = barcode_data.get("barcode_value")
 
-    # 4. Checklists & Summaries (Problem 5: Better AI Summary Design)
+    # Checklists & Summaries (strictly grounded)
     detected_items = []
     missing_items = []
 
-    if product_name and product_name != "Packaged Food Product":
+    if product_name and product_name not in ("Packaged Food Product", "Not Detected"):
         detected_items.append("Product Name")
     if brand_name:
         detected_items.append("Brand")
@@ -334,13 +366,16 @@ def synthesize_fallback_structured_inspection(
         consumer_advice.append("Contains elevated added sugars; consume in moderation.")
     if fat_level == "High":
         consumer_advice.append("High in fat content.")
-    consumer_advice.append("Review ingredient allergens if you have specific dietary sensitivities.")
+    if not ocr_text.strip():
+        consumer_advice.append("No text was extracted from the image(s); please upload clearer packaging photos for a complete check.")
+    else:
+        consumer_advice.append("Review ingredient allergens if you have specific dietary sensitivities.")
 
     return {
         "product_information": {
-            "product_name": product_name,
-            "product_name_confidence": 96.0 if product_name else 0.0,
-            "brand_name": brand_name,
+            "product_name": product_name if product_name != "Not Detected" else None,
+            "product_name_confidence": 96.0 if product_name not in ("Not Detected", "Packaged Food Product") else 0.0,
+            "brand_name": brand_name or None,
             "brand_confidence": 95.0 if brand_name else 0.0,
             "food_category": p_info.get("food_category", "Packaged Food"),
             "net_quantity": net_qty,
@@ -365,7 +400,7 @@ def synthesize_fallback_structured_inspection(
         },
         "nutrition_table": nutrition_table,
         "ingredients_list": ingredients_list,
-        "allergens": parsed_label.get("ingredients_analysis", {}).get("allergens", ["Contains Wheat (Gluten)"]),
+        "allergens": allergens_list,
         "compliance_score": score,
         "compliance_status": status,
         "consumer_summary": {
@@ -373,10 +408,10 @@ def synthesize_fallback_structured_inspection(
             "detected_items": detected_items,
             "missing_items": missing_items,
             "health_highlights": {
-                "sugar": sugar_level,
-                "fat": fat_level,
-                "sodium": "Safe" if "Sodium" in nutrition_table else "Low",
-                "allergens_summary": "Contains Wheat, Milk Solids"
+                "sugar": sugar_level if ("Added Sugars" in nutrition_table or "Total Sugars" in nutrition_table) else "Not Detected",
+                "fat": fat_level if "Total Fat" in nutrition_table else "Not Detected",
+                "sodium": "Detected" if "Sodium" in nutrition_table else "Not Detected",
+                "allergens_summary": ", ".join(allergens_list) if allergens_list else "None declared / not detected"
             },
             "consumer_advice": " ".join(consumer_advice),
             "recommendation": "This product can be commercially distributed once missing mandatory declarations are updated on the packaging." if missing_items else "This product satisfies mandatory FSSAI statutory requirements."

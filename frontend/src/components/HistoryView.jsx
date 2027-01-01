@@ -5,7 +5,14 @@ import {
   Camera, BadgeCheck, AlertTriangle, CheckCircle2, ShieldCheck, 
   Layers, Check, Trash2, ArrowRight, ScanLine
 } from 'lucide-react';
-import { fetchLocalHistory, updateComplaintStatus, downloadAuditPdf } from '../lib/api';
+import {
+  fetchLocalHistory,
+  updateComplaintStatus,
+  downloadAuditPdf,
+  fetchUserScans,
+  deleteUserScan,
+  downloadScanReport
+} from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { cleanProductName } from '../lib/formatters';
 
@@ -24,6 +31,9 @@ export default function HistoryView({ onSelectAudit }) {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [sortOrder, setSortOrder] = useState('desc');
+  const [scanPage, setScanPage] = useState(1);
+  const SCANS_PER_PAGE = 9;
   const [selectedRecord, setSelectedRecord] = useState(null);
 
   // Inspector Action State in modal (for Officer)
@@ -41,21 +51,57 @@ export default function HistoryView({ onSelectAudit }) {
 
   const loadAllHistory = async () => {
     setLoading(true);
+    let loadedFromSupabase = false;
 
-    // 1. Load real scans from local storage
-    try {
-      const storedScans = localStorage.getItem('labellens_user_scans');
-      if (storedScans) {
-        setUserScans(JSON.parse(storedScans));
-      } else {
-        setUserScans([]);
+    // 1. Load real authenticated scan history from Supabase
+    if (user?.id) {
+      try {
+        const res = await fetchUserScans({ limit: 100 });
+        if (Array.isArray(res?.scans)) {
+          const normalized = res.scans.map((s) => ({
+            id: s.id,
+            scan_id: s.id,
+            product_name: cleanProductName(s.product_name, s.brand_name) || 'Packaged Product',
+            brand: s.brand_name || 'Food Manufacturer',
+            compliance_score: s.compliance_score ?? s.safety_score ?? 0,
+            compliance_status: s.compliance_status || (
+              s.overall_safety_status === 'safe' ? 'Compliant' :
+              s.overall_safety_status === 'warning' ? 'Needs Review' :
+              s.overall_safety_status === 'unsafe' ? 'Potentially Non-Compliant' : 'Needs Review'
+            ),
+            overall_safety_status: s.overall_safety_status || 'unknown',
+            safety_score: s.safety_score ?? null,
+            health_score: s.health_score ?? null,
+            ocr_confidence: s.ocr_confidence ?? s.analysis_json?.ocr_metadata?.average_confidence ?? null,
+            scan_status: s.scan_status || 'completed',
+            violations_count: s.violations_count || 0,
+            timestamp: s.created_at,
+            image_signed_url: s.image_signed_url || null,
+            report_path: s.report_path || null,
+            report_signed_url: s.report_signed_url || null,
+            auditData: s
+          }));
+          setUserScans(normalized);
+          loadedFromSupabase = true;
+        }
+      } catch {
+        // Silently fall back to local cache without showing technical errors
       }
-    } catch (e) {
-      console.warn('Error reading stored scans:', e);
-      setUserScans([]);
     }
 
-    // 2. Load real complaints from backend API
+    // Fallback to user-scoped local cache only if Supabase tables are pending
+    if (!loadedFromSupabase) {
+      try {
+        const storedScans = localStorage.getItem('labellens_user_scans');
+        const allLocal = storedScans ? JSON.parse(storedScans) : [];
+        setUserScans(user?.id ? allLocal.filter((s) => s.user_id === user.id) : []);
+      } catch (e) {
+        console.warn('Error reading stored scans:', e);
+        setUserScans([]);
+      }
+    }
+
+    // 2. Load complaints from backend API
     try {
       const data = await fetchLocalHistory();
       if (data.success) {
@@ -69,12 +115,42 @@ export default function HistoryView({ onSelectAudit }) {
     }
   };
 
-  const handleDeleteScan = (id) => {
+  const handleDeleteScan = async (id) => {
+    const target = userScans.find((s) => s.id === id);
+    if (target?.scan_id && !String(target.scan_id).startsWith('scan_')) {
+      try {
+        await deleteUserScan(target.scan_id);
+      } catch {
+        alert('Unable to delete this inspection right now. Please try again.');
+        return;
+      }
+    }
     const updated = userScans.filter((s) => s.id !== id);
     setUserScans(updated);
     try {
-      localStorage.setItem('labellens_user_scans', JSON.stringify(updated));
+      const storedScans = localStorage.getItem('labellens_user_scans');
+      const allLocal = storedScans ? JSON.parse(storedScans) : [];
+      localStorage.setItem('labellens_user_scans', JSON.stringify(allLocal.filter((s) => s.id !== id)));
     } catch (e) {}
+  };
+
+  const handleDownloadScanPdf = async (scan) => {
+    if (scan?.scan_id && !String(scan.scan_id).startsWith('scan_')) {
+      try {
+        await downloadScanReport(scan.scan_id, scan.product_name);
+        return;
+      } catch {
+        alert('Unable to download PDF report right now. Please try again.');
+        return;
+      }
+    }
+    if (scan?.auditData) {
+      try {
+        await downloadAuditPdf(scan.auditData);
+      } catch {
+        alert('Unable to download PDF report right now. Please try again.');
+      }
+    }
   };
 
   const handleOpenScanReport = (scan) => {
@@ -142,13 +218,26 @@ export default function HistoryView({ onSelectAudit }) {
     if (!rec) return;
     const payload = rec.payload || rec;
     try {
-      downloadAuditPdf(null, {
-        complaint_id: rec.complaint_id,
-        organization_name: `${payload.product_details?.brand || rec.brand || 'Food Manufacturer'} (Store: ${payload.shop_name || 'Retail'})`,
-        inspection_location: payload.location_address || 'Point of Sale',
-        descriptive_summary: payload.consumer_remarks || rec.user_remarks || '',
-        product_image: payload.evidence_images?.[0] || payload.evidence_image || null
-      });
+      await downloadAuditPdf(
+        {
+          parsed_label: {
+            product_information: {
+              product_name: payload.product_details?.product_name || rec.product_name || 'Food Product',
+              brand_name: payload.product_details?.brand || rec.brand || ''
+            },
+            regulatory_details: {
+              fssai_license_number: payload.product_details?.fssai_license || rec.fssai_license || ''
+            }
+          }
+        },
+        {
+          complaint_id: rec.complaint_id,
+          organization_name: `${payload.product_details?.brand || rec.brand || 'Food Manufacturer'} (Store: ${payload.shop_name || 'Retail'})`,
+          inspection_location: payload.location_address || 'Point of Sale',
+          descriptive_summary: payload.consumer_remarks || rec.user_remarks || '',
+          product_image: payload.evidence_images?.[0] || payload.evidence_image || null
+        }
+      );
     } catch (e) {
       alert(`Could not download report: ${e.message}`);
     }
@@ -176,13 +265,29 @@ export default function HistoryView({ onSelectAudit }) {
     return (c.status || '').toLowerCase().includes(statusFilter.toLowerCase());
   });
 
-  // Filter user scans
-  const filteredScans = userScans.filter((s) => {
-    const query = searchTerm.toLowerCase();
-    const name = (s.product_name || '').toLowerCase();
-    const brand = (s.brand || '').toLowerCase();
-    return name.includes(query) || brand.includes(query);
-  });
+  // Filter & sort user scans
+  const filteredScans = userScans
+    .filter((s) => {
+      const query = searchTerm.toLowerCase();
+      const name = (s.product_name || '').toLowerCase();
+      const brand = (s.brand || '').toLowerCase();
+      if (!(name.includes(query) || brand.includes(query))) return false;
+      if (statusFilter === 'ALL') return true;
+      const st = (s.compliance_status || '').toLowerCase();
+      if (statusFilter === 'Compliant') return st.includes('compliant') && !st.includes('non');
+      if (statusFilter === 'Review') return st.includes('review');
+      if (statusFilter === 'Violation') return (s.violations_count || 0) > 0 || st.includes('non');
+      return true;
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.timestamp || 0).getTime();
+      const tb = new Date(b.timestamp || 0).getTime();
+      return sortOrder === 'asc' ? ta - tb : tb - ta;
+    });
+
+  const totalScanPages = Math.max(1, Math.ceil(filteredScans.length / SCANS_PER_PAGE));
+  const safeScanPage = Math.min(scanPage, totalScanPages);
+  const pagedScans = filteredScans.slice((safeScanPage - 1) * SCANS_PER_PAGE, safeScanPage * SCANS_PER_PAGE);
 
   return (
     <div className="w-full space-y-6">
@@ -319,6 +424,40 @@ export default function HistoryView({ onSelectAudit }) {
             />
           </div>
 
+          {/* Filters & Sort for scans */}
+          {!isOfficer && consumerTab === 'scans' && (
+            <div className="flex items-center flex-wrap gap-1.5 text-xs">
+              {[
+                { id: 'ALL', label: 'All' },
+                { id: 'Compliant', label: 'Compliant' },
+                { id: 'Review', label: 'Needs Review' },
+                { id: 'Violation', label: 'Violations' },
+              ].map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => { setStatusFilter(st.id); setScanPage(1); }}
+                  className={`px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                    statusFilter === st.id
+                      ? 'bg-[#0C2340] text-white dark:bg-emerald-600 font-bold'
+                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] text-slate-600 dark:text-gray-300'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+              <select
+                value={sortOrder}
+                onChange={(e) => { setSortOrder(e.target.value); setScanPage(1); }}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-[#111827] text-xs font-semibold text-slate-700 dark:text-gray-200 cursor-pointer"
+                aria-label="Sort by date"
+              >
+                <option value="desc">Newest first</option>
+                <option value="asc">Oldest first</option>
+              </select>
+            </div>
+          )}
+
           {/* Filter pills for complaints */}
           {(isOfficer || consumerTab === 'complaints') && (
             <div className="flex items-center flex-wrap gap-1.5 text-xs">
@@ -348,10 +487,11 @@ export default function HistoryView({ onSelectAudit }) {
       {!isOfficer && consumerTab === 'scans' && (
         <div className="space-y-4">
           {filteredScans.length > 0 ? (
+            <>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredScans.map((scan) => {
-                const score = scan.compliance_score ?? 80;
-                const status = scan.compliance_status || 'Compliant';
+              {pagedScans.map((scan) => {
+                const score = scan.compliance_score ?? '—';
+                const status = scan.compliance_status || 'Needs Review';
                 const isCompliant = status.toLowerCase().includes('compliant') && !status.toLowerCase().includes('non');
                 const isReview = status.toLowerCase().includes('review');
 
@@ -361,6 +501,15 @@ export default function HistoryView({ onSelectAudit }) {
                     className="app-card p-5 space-y-4 border border-slate-200 dark:border-white/[0.08] hover:border-emerald-500/40 transition-all flex flex-col justify-between"
                   >
                     <div className="space-y-3">
+                      {scan.image_signed_url && (
+                        <div className="aspect-[16/9] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-black/30 border border-slate-200 dark:border-white/[0.06]">
+                          <img
+                            src={scan.image_signed_url}
+                            alt={scan.product_name}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <span className="text-xs text-slate-400 font-semibold block">
@@ -404,24 +553,64 @@ export default function HistoryView({ onSelectAudit }) {
                         )}
                       </div>
 
-                      <div className="text-xs text-slate-500 dark:text-gray-400 flex items-center gap-1.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-gray-400 pt-1">
+                        <span>OCR: <strong className="font-mono text-[#0C2340] dark:text-white">{typeof scan.ocr_confidence === 'number' ? `${Math.round(scan.ocr_confidence)}%` : '—'}</strong></span>
+                        <span>•</span>
+                        <span className="capitalize">Status: <strong>{scan.scan_status || 'completed'}</strong></span>
+                      </div>
+
+                      <div className="text-xs text-slate-500 dark:text-gray-400 flex items-center gap-1.5 pt-0.5">
                         <Clock className="w-3.5 h-3.5 text-slate-400" />
                         <span>Scanned on {new Date(scan.timestamp).toLocaleDateString()}</span>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleOpenScanReport(scan)}
-                      className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm mt-3"
-                    >
-                      <span>View Verified Report</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-2 mt-3">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenScanReport(scan)}
+                        className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
+                      >
+                        <span>View Verified Report</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadScanPdf(scan)}
+                        className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] text-slate-700 dark:text-gray-200 rounded-xl text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer"
+                        title="Download PDF Report"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
+            {totalScanPages > 1 && (
+              <div className="flex items-center justify-center gap-2 pt-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setScanPage((p) => Math.max(1, p - 1))}
+                  disabled={safeScanPage <= 1}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.1] disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="text-slate-600 dark:text-slate-300 font-medium">
+                  Page {safeScanPage} of {totalScanPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setScanPage((p) => Math.min(totalScanPages, p + 1))}
+                  disabled={safeScanPage >= totalScanPages}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.1] disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+            </>
           ) : (
             <div className="app-card p-12 text-center space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
@@ -445,9 +634,13 @@ export default function HistoryView({ onSelectAudit }) {
         <div className="space-y-3">
           {filteredComplaints.length > 0 ? (
             filteredComplaints.map((c) => {
-              const p = c.payload || {};
+              const p = c.complaint_payload || c.payload || {};
               const title = cleanProductName(c.product_name, c.brand);
-              const isCompleted = c.status?.toLowerCase().includes('completed') || c.status?.toLowerCase().includes('closed');
+              const statusLower = String(c.status || '').toLowerCase();
+              const isCompleted = statusLower.includes('resolved') || statusLower.includes('completed') || statusLower.includes('closed');
+              const displayStore = c.store_name || p.shop_name || 'Not specified';
+              const displayAddress = c.location_address || p.location_address || 'Not specified';
+              const displayMapLink = c.map_link || p.map_link || '';
 
               return (
                 <div
@@ -461,7 +654,7 @@ export default function HistoryView({ onSelectAudit }) {
                       </span>
                       <span className="text-xs text-slate-400">•</span>
                       <span className="text-xs text-slate-500 dark:text-gray-400">
-                        Filing Date: {c.filing_date || c.created_at?.split('T')[0] || 'Recent'}
+                        Date: {c.filing_date || c.created_at?.split('T')[0] || '—'}
                       </span>
                     </div>
 
@@ -470,7 +663,7 @@ export default function HistoryView({ onSelectAudit }) {
                         ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border-emerald-500/20'
                         : 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border-amber-500/20'
                     }`}>
-                      {c.status || 'Under Active Investigation'}
+                      {String(c.status || 'saved').replace(/_/g, ' ')}
                     </span>
                   </div>
 
@@ -480,12 +673,12 @@ export default function HistoryView({ onSelectAudit }) {
                         {title}
                       </h3>
                       <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-gray-400 flex-wrap">
-                        <span>Store: <strong className="text-slate-700 dark:text-gray-300">{p.shop_name || 'Retail Market Outlet'}</strong></span>
+                        <span>Store: <strong className="text-slate-700 dark:text-gray-300">{displayStore}</strong></span>
                         <span>•</span>
-                        <span>Address: {p.location_address || 'Point of Sale'}</span>
-                        {p.map_link && (
+                        <span>Address: {displayAddress}</span>
+                        {displayMapLink && (
                           <a 
-                            href={p.map_link} 
+                            href={displayMapLink} 
                             target="_blank" 
                             rel="noopener noreferrer"
                             className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline flex items-center gap-1"

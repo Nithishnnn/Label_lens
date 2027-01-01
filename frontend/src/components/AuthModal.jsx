@@ -49,6 +49,10 @@ export default function AuthModal() {
         const res = await signup(email, password, fullName, org, assignedRole);
         if (res.error) {
           setErrorMsg(res.error.message || 'Registration failed.');
+        } else if (res.data?.needsEmailConfirmation) {
+          setSuccessMsg('Account created! Please check your email and click the verification link before signing in.');
+          setAuthMode('login');
+          setPassword('');
         } else {
           setSuccessMsg('Account created successfully!');
         }
@@ -75,15 +79,11 @@ export default function AuthModal() {
         {/* Brand & Portal Header */}
         <div className="space-y-4">
           <div className="flex items-center space-x-2.5">
-            <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold border ${
-              activePortalTab === 'officer' 
-                ? 'bg-amber-500/10 text-amber-600 border-amber-500/30' 
-                : 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30'
-            }`}>
-              {activePortalTab === 'officer' ? <Shield className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+            <div className="bg-white rounded-lg px-1.5 py-1 border border-slate-200 shadow-2xs shrink-0">
+              <img src="/labellens-logo.png" alt="LabelLens shield logo" className="h-8 w-auto object-contain block" />
             </div>
             <div>
-              <span className="font-bold text-base tracking-tight text-slate-900 dark:text-white block leading-tight">
+              <span className="font-bold text-base tracking-tight text-[#0C2340] dark:text-white block leading-tight">
                 LabelLens
               </span>
               <span className="text-[11px] text-slate-500 dark:text-gray-400">

@@ -4,49 +4,72 @@ import {
   CheckCircle2, XCircle, AlertTriangle, Shield, TrendingUp, 
   BarChart3, PieChart, Activity, Clock, ScanLine, Eye, Calendar
 } from 'lucide-react';
-import { fetchLocalHistory } from '../lib/api';
+import { fetchLocalHistory, fetchDashboardStats, fetchUserScans } from '../lib/api';
 import { cleanProductName } from '../lib/formatters';
 import { useAuth } from '../context/AuthContext';
 
 export default function DashboardView({ onNavigateToScanner, onSelectAudit, currentAudit }) {
-  const { isOfficer } = useAuth();
-  const [complaintStats, setComplaintStats] = useState({ total: 0, active: 0, resolved: 0 });
+  const { user, isOfficer } = useAuth();
+  const [complaintStats, setComplaintStats] = useState({ total_complaints: 0, high_severity_complaints: 0, emails_transmitted: 0 });
+  const [dbStats, setDbStats] = useState(null);
   const [userScans, setUserScans] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
-  // Load real scans and real complaints
+  // Load real scans, stats, and complaints strictly from backend/Supabase
   useEffect(() => {
     async function loadRealData() {
       setLoadingHistory(true);
-      // 1. Load real scans from local storage
-      try {
-        const storedScans = localStorage.getItem('labellens_user_scans');
-        let scans = storedScans ? JSON.parse(storedScans) : [];
+      let loadedFromSupabase = false;
 
-        // If currentAudit is active and not yet stored, integrate it
-        if (currentAudit) {
-          const pInfo = currentAudit.parsed_label?.product_information || currentAudit.structured_inspection?.product_information || {};
-          const curName = cleanProductName(pInfo.product_name, pInfo.brand_name) || 'Packaged Product';
-          if (!scans.some(s => s.product_name === curName)) {
-            scans = [{
-              id: currentAudit.audit_id || `scan_cur_${Date.now()}`,
-              product_name: curName,
-              brand: pInfo.brand_name || pInfo.manufacturer_name || 'Food Manufacturer',
-              compliance_score: currentAudit.compliance_result?.score ?? 80,
-              compliance_status: currentAudit.compliance_result?.status || 'Compliant',
-              health_score: currentAudit.health_report?.health_score ?? 85,
-              violations_count: currentAudit.compliance_result?.violations?.length || 0,
-              timestamp: new Date().toISOString(),
-              auditData: currentAudit
-            }, ...scans];
+      if (user?.id) {
+        try {
+          const [statsRes, scansRes] = await Promise.all([
+            fetchDashboardStats(),
+            fetchUserScans({ limit: 12 })
+          ]);
+          if (statsRes) {
+            setDbStats(statsRes);
           }
+          if (Array.isArray(scansRes?.scans)) {
+            const normalized = scansRes.scans.map((s) => ({
+              id: s.id,
+              scan_id: s.id,
+              product_name: cleanProductName(s.product_name, s.brand_name) || 'Packaged Product',
+              brand: s.brand_name || 'Food Manufacturer',
+              compliance_score: s.compliance_score ?? s.safety_score ?? 0,
+              compliance_status: s.compliance_status || (
+                s.overall_safety_status === 'safe' ? 'Compliant' :
+                s.overall_safety_status === 'warning' ? 'Needs Review' :
+                s.overall_safety_status === 'unsafe' ? 'Potentially Non-Compliant' : 'Needs Review'
+              ),
+              overall_safety_status: s.overall_safety_status || 'unknown',
+              safety_score: s.safety_score ?? null,
+              health_score: s.health_score ?? null,
+              violations_count: s.violations_count || 0,
+              timestamp: s.created_at,
+              image_signed_url: s.image_signed_url || null,
+              report_signed_url: s.report_signed_url || null,
+              auditData: s
+            }));
+            setUserScans(normalized);
+            loadedFromSupabase = true;
+          }
+        } catch (sbErr) {
+          console.warn('Supabase dashboard load notice:', sbErr.message);
         }
-        setUserScans(scans);
-      } catch (err) {
-        console.warn('Scan history load notice:', err);
       }
 
-      // 2. Load real complaints from SQLite backend
+      if (!loadedFromSupabase) {
+        try {
+          const storedScans = localStorage.getItem('labellens_user_scans');
+          const allLocal = storedScans ? JSON.parse(storedScans) : [];
+          setUserScans(user?.id ? allLocal.filter((s) => s.user_id === user.id) : []);
+        } catch {
+          setUserScans([]);
+        }
+      }
+
+      // Load real complaints count from SQLite backend
       try {
         const histRes = await fetchLocalHistory();
         if (histRes?.stats) {
@@ -60,31 +83,42 @@ export default function DashboardView({ onNavigateToScanner, onSelectAudit, curr
     }
 
     loadRealData();
-  }, [currentAudit]);
+  }, [currentAudit, user?.id]);
 
-  // Compute strictly REAL metrics from actual scan and complaint records
-  const totalScans = userScans.length;
-  const compliantScans = userScans.filter(s => (s.compliance_status || '').toLowerCase().includes('compliant') && !(s.compliance_status || '').toLowerCase().includes('non')).length;
-  const reviewScans = userScans.filter(s => (s.compliance_status || '').toLowerCase().includes('review')).length;
-  const breachScans = userScans.filter(s => (s.compliance_status || '').toLowerCase().includes('non')).length;
-  
-  const totalComplaints = complaintStats.total || 0;
-  const meanScore = totalScans > 0 
-    ? Math.round(userScans.reduce((acc, s) => acc + (Number(s.compliance_score) || 0), 0) / totalScans)
-    : 0;
-  
-  const totalViolations = userScans.reduce((acc, s) => acc + (Number(s.violations_count) || 0), 0);
+  // Compute strictly REAL metrics from Supabase records (or user-scoped local fallback)
+  const totalScans = dbStats ? dbStats.total_scans : userScans.length;
+  const compliantScans = dbStats
+    ? dbStats.safe_products
+    : userScans.filter(s => (s.compliance_status || '').toLowerCase().includes('compliant') && !(s.compliance_status || '').toLowerCase().includes('non')).length;
+  const reviewScans = dbStats
+    ? dbStats.warning_products
+    : userScans.filter(s => (s.compliance_status || '').toLowerCase().includes('review')).length;
+  const breachScans = dbStats
+    ? dbStats.unsafe_products
+    : userScans.filter(s => (s.compliance_status || '').toLowerCase().includes('non')).length;
+
+  const totalComplaints = dbStats?.complaints_count ?? complaintStats.total_complaints ?? complaintStats.total ?? 0;
+  const totalReports = dbStats?.total_reports ?? totalScans;
+  const meanScore = dbStats
+    ? Math.round(dbStats.average_compliance_score || dbStats.average_safety_score || 0)
+    : (totalScans > 0
+      ? Math.round(userScans.reduce((acc, s) => acc + (Number(s.compliance_score) || 0), 0) / totalScans)
+      : 0);
+
+  const totalViolations = dbStats
+    ? dbStats.total_violations
+    : userScans.reduce((acc, s) => acc + (Number(s.violations_count) || 0), 0);
 
   // 8 Real-Time Metrics (Strictly Navy Blue, FSSAI Green, and Saffron Orange)
   const stats = [
     { label: 'Total Scans', value: String(totalScans), change: totalScans > 0 ? 'Recorded in history' : 'No scans yet', icon: ScanLine, color: 'text-[#0C2340] dark:text-blue-300', bg: 'bg-[#0C2340]/10 dark:bg-white/[0.08]' },
     { label: 'Compliant Products', value: String(compliantScans), change: totalScans > 0 ? `${Math.round((compliantScans / totalScans) * 100)}% compliance` : 'Awaiting scans', icon: CheckCircle2, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-500/15' },
-    { label: 'Needs Review', value: String(reviewScans), change: 'Minor label omissions', icon: AlertTriangle, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-500/15' },
-    { label: 'Statutory Breaches', value: String(breachScans), change: 'Mandatory defects', icon: XCircle, color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-500/15' },
+    { label: 'Needs Review', value: String(reviewScans), change: 'Unverified or review', icon: AlertTriangle, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-500/15' },
+    { label: 'Verified Violations', value: String(breachScans), change: 'Confirmed issues', icon: XCircle, color: 'text-orange-700 dark:text-orange-400', bg: 'bg-orange-500/15' },
     { label: 'Complaints Filed', value: String(totalComplaints), change: 'Logged in docket', icon: Shield, color: 'text-[#0C2340] dark:text-blue-300', bg: 'bg-[#0C2340]/10 dark:bg-white/[0.08]' },
     { label: 'Average Compliance', value: totalScans > 0 ? `${meanScore}%` : '—', change: 'FSSAI standards', icon: TrendingUp, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-500/15' },
     { label: 'Total Violations Flagged', value: String(totalViolations), change: 'Across scanned items', icon: FileText, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-500/15' },
-    { label: 'Active Reports', value: String(totalScans), change: 'Available for export', icon: HeartPulse, color: 'text-[#0C2340] dark:text-blue-300', bg: 'bg-[#0C2340]/10 dark:bg-white/[0.08]' }
+    { label: 'Total Reports', value: String(totalReports), change: 'Available for export', icon: HeartPulse, color: 'text-[#0C2340] dark:text-blue-300', bg: 'bg-[#0C2340]/10 dark:bg-white/[0.08]' }
   ];
 
   // Real compliance percentages for chart
@@ -158,28 +192,28 @@ export default function DashboardView({ onNavigateToScanner, onSelectAudit, curr
           <span className="text-xs font-semibold text-slate-400">Real Scanned Data</span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3.5">
           {stats.map((s, idx) => {
             const Icon = s.icon;
             return (
-              <div 
+              <div
                 key={idx}
-                className="app-card p-4 space-y-2 hover:border-slate-300 dark:hover:border-white/[0.16] transition-all flex flex-col justify-between"
+                className="app-card p-4 space-y-2 hover:border-blue-300 dark:hover:border-blue-500/30 transition-all flex flex-col justify-between min-w-0"
               >
                 <div className="flex items-center justify-between">
                   <div className={`w-8 h-8 rounded-xl ${s.bg} flex items-center justify-center shrink-0`}>
                     <Icon className={`w-4 h-4 ${s.color}`} />
                   </div>
                 </div>
-                <div>
-                  <span className="text-2xl font-black text-[#0C2340] dark:text-white tracking-tight block">
+                <div className="min-w-0">
+                  <span className="text-xl sm:text-2xl font-black text-[#0C2340] dark:text-white tracking-tight block">
                     {s.value}
                   </span>
-                  <span className="text-xs font-bold text-slate-800 dark:text-gray-200 block truncate leading-tight mt-0.5">
+                  <span className="text-xs font-bold text-slate-800 dark:text-gray-200 block break-words leading-tight mt-0.5">
                     {s.label}
                   </span>
                 </div>
-                <span className="text-xs text-slate-500 dark:text-gray-400 block truncate">
+                <span className="text-[11px] text-slate-500 dark:text-gray-400 block break-words">
                   {s.change}
                 </span>
               </div>
@@ -276,10 +310,10 @@ export default function DashboardView({ onNavigateToScanner, onSelectAudit, curr
               <div>
                 <div className="flex items-center justify-between text-xs mb-1.5 font-semibold">
                   <span className="text-slate-700 dark:text-gray-300">Added Sugars Alert</span>
-                  <span className="text-orange-600 font-bold">{userScans.filter(s => s.health_score < 75).length} Products High</span>
+                  <span className="text-orange-600 font-bold">{userScans.filter(s => s.health_score !== null && s.health_score !== undefined && s.health_score < 75).length} Products High</span>
                 </div>
                 <div className="h-3 w-full bg-slate-100 dark:bg-white/[0.06] rounded-full overflow-hidden">
-                  <div className="h-full bg-orange-500 rounded-full" style={{ width: `${Math.min(100, Math.max(15, (userScans.filter(s => s.health_score < 75).length / totalScans) * 100))}%` }} />
+                  <div className="h-full bg-orange-500 rounded-full" style={{ width: `${userScans.some(s => s.health_score !== null && s.health_score !== undefined && s.health_score < 75) ? Math.min(100, Math.max(12, (userScans.filter(s => s.health_score !== null && s.health_score !== undefined && s.health_score < 75).length / totalScans) * 100)) : 0}%` }} />
                 </div>
               </div>
 
@@ -429,7 +463,7 @@ export default function DashboardView({ onNavigateToScanner, onSelectAudit, curr
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.03]">
                     <span className="text-slate-400 block text-[11px] font-semibold">Health Score</span>
                     <span className="text-sm font-bold text-[#0C2340] dark:text-blue-300">
-                      {item.health_score}/100
+                      {item.health_score !== null && item.health_score !== undefined ? `${item.health_score}/100` : '—'}
                     </span>
                   </div>
                 </div>

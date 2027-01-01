@@ -45,7 +45,7 @@ from src.preprocessing import preprocess_pipeline, save_processed_image
 from src.ocr import get_ocr_engine, extract_text_from_image, save_extracted_text
 from src.parser import parse_food_label, save_parsed_json
 from src.retriever import get_retriever, retrieve_regulations_for_label
-from src.compliance_engine import AIComplianceEngine, run_compliance_audit, is_ollama_available
+from src.compliance_engine import AIComplianceEngine, run_compliance_audit
 from src.health_engine import run_health_analysis
 from src.report_generator import generate_audit_pdf
 from src.complaint_manager import get_complaint_manager
@@ -194,9 +194,9 @@ def render_sidebar():
 
         st.markdown("---")
         st.markdown("#### ⚙️ System Status")
-        ollama_status = is_ollama_available()
-        if ollama_status:
-            st.success("🟢 **Ollama Connected** (Local LLM Active)")
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if gemini_key and not gemini_key.startswith("YOUR_"):
+            st.success("🟢 **Google Gemini Configured** (AI Analysis Active)")
         else:
             st.info("🟡 **Grounded Statutory Engine** (Deterministic Mode Active)")
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { 
   ShieldCheck, Shield, User, Lock, Mail, Building, 
@@ -6,9 +6,17 @@ import {
 } from 'lucide-react';
 
 export default function LoginGate() {
-  const { login, signup, activePortalTab, setActivePortalTab } = useAuth();
+  const {
+    login,
+    signup,
+    resetPassword,
+    updatePassword,
+    passwordRecovery,
+    activePortalTab,
+    setActivePortalTab
+  } = useAuth();
 
-  const [mode, setMode] = useState('login'); // 'login' | 'signup'
+  const [mode, setMode] = useState('login'); // 'login' | 'signup' | 'forgot' | 'reset'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -16,6 +24,14 @@ export default function LoginGate() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  useEffect(() => {
+    if (passwordRecovery) {
+      setMode('reset');
+      setErrorMsg('');
+      setSuccessMsg('Enter a new password for your account.');
+    }
+  }, [passwordRecovery]);
 
   const isOfficer = activePortalTab === 'officer';
 
@@ -29,7 +45,28 @@ export default function LoginGate() {
     const org = organization.trim() || (isOfficer ? 'Food Safety Regulatory Cell' : 'Citizen Consumer');
 
     try {
-      if (mode === 'login') {
+      if (mode === 'forgot') {
+        const res = await resetPassword(email);
+        if (res.error) {
+          setErrorMsg(res.error.message || 'Could not send reset email.');
+        } else {
+          setSuccessMsg('Password reset link sent! Check your email inbox.');
+        }
+      } else if (mode === 'reset') {
+        if (password.length < 6) {
+          setErrorMsg('Password must be at least 6 characters.');
+          setLoading(false);
+          return;
+        }
+        const res = await updatePassword(password);
+        if (res.error) {
+          setErrorMsg(res.error.message || 'Could not update password.');
+        } else {
+          setSuccessMsg('Password updated successfully!');
+          setMode('login');
+          setPassword('');
+        }
+      } else if (mode === 'login') {
         const res = await login(email, password);
         if (res.error) {
           setErrorMsg(res.error.message || 'Invalid email or password.');
@@ -42,9 +79,18 @@ export default function LoginGate() {
           setLoading(false);
           return;
         }
+        if (password.length < 6) {
+          setErrorMsg('Password must be at least 6 characters.');
+          setLoading(false);
+          return;
+        }
         const res = await signup(email, password, fullName, org, assignedRole);
         if (res.error) {
           setErrorMsg(res.error.message || 'Registration failed.');
+        } else if (res.data?.needsEmailConfirmation) {
+          setSuccessMsg('Account created! Please check your email and click the verification link before signing in.');
+          setMode('login');
+          setPassword('');
         } else {
           setSuccessMsg('Account created successfully!');
         }
@@ -63,14 +109,23 @@ export default function LoginGate() {
       <div className="w-full max-w-md space-y-6">
         
         {/* Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shadow-sm mb-1">
-            <ShieldCheck className="w-8 h-8" />
+        <div className="text-center space-y-2.5">
+          <div className="inline-flex items-center justify-center bg-white rounded-2xl px-4 py-2.5 border border-slate-200 shadow-sm mb-1">
+            <img
+              src="/labellens-logo.png"
+              alt="LabelLens FSSAI Food Safety Portal logo"
+              className="h-16 w-auto object-contain"
+            />
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            LabelLens
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-gray-400 max-w-xs mx-auto">
+          <div className="flex items-center justify-center gap-2">
+            <h1 className="text-xl font-extrabold tracking-tight text-[#0C2340] dark:text-white">
+              LabelLens
+            </h1>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">
+              FSSAI Portal
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-gray-400 max-w-xs mx-auto">
             Food Label Compliance & Consumer Safety Platform
           </p>
         </div>
@@ -114,12 +169,20 @@ export default function LoginGate() {
           {/* Form Header */}
           <div className="border-t border-slate-100 dark:border-white/[0.06] pt-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              {isOfficer
+              {mode === 'forgot'
+                ? 'Reset Your Password'
+                : mode === 'reset'
+                ? 'Set New Password'
+                : isOfficer
                 ? (mode === 'login' ? 'Food Safety Officer Sign In' : 'Register Officer Account')
                 : (mode === 'login' ? 'Consumer Sign In' : 'Create Consumer Account')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-              {isOfficer
+              {mode === 'forgot'
+                ? 'Enter your email address to receive a password reset link.'
+                : mode === 'reset'
+                ? 'Choose a strong password for your LabelLens account.'
+                : isOfficer
                 ? 'Sign in to access citizen complaints and enforcement dockets.'
                 : 'Sign in to scan food labels, view your history, and file complaints.'}
             </p>
@@ -181,39 +244,54 @@ export default function LoginGate() {
               </>
             )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1.5">
-                Email Address *
-              </label>
-              <div className="relative">
-                <Mail className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-[#111827] border border-slate-200 dark:border-white/[0.08] rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
-                />
+            {mode !== 'reset' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1.5">
+                  Email Address *
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-[#111827] border border-slate-200 dark:border-white/[0.08] rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1.5">
-                Password *
-              </label>
-              <div className="relative">
-                <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-[#111827] border border-slate-200 dark:border-white/[0.08] rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
-                />
+            {mode !== 'forgot' && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300">
+                    {mode === 'reset' ? 'New Password *' : 'Password *'}
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => { setMode('forgot'); setErrorMsg(''); setSuccessMsg(''); }}
+                      className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-medium cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 dark:bg-[#111827] border border-slate-200 dark:border-white/[0.08] rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             <button
               type="submit"
@@ -225,11 +303,15 @@ export default function LoginGate() {
               }`}
             >
               <span>
-                {loading 
-                  ? 'Verifying...' 
-                  : (mode === 'login' 
-                      ? (isOfficer ? 'Sign In as Officer' : 'Sign In to LabelLens') 
-                      : (isOfficer ? 'Register Officer' : 'Create Account & Enter'))}
+                {loading
+                  ? 'Verifying...'
+                  : mode === 'forgot'
+                  ? 'Send Reset Link'
+                  : mode === 'reset'
+                  ? 'Update Password'
+                  : mode === 'login'
+                  ? (isOfficer ? 'Sign In as Officer' : 'Sign In to LabelLens')
+                  : (isOfficer ? 'Register Officer' : 'Create Account & Enter')}
               </span>
               <ArrowRight className="w-4 h-4" />
             </button>
@@ -273,4 +355,3 @@ export default function LoginGate() {
     </div>
   );
 }
-

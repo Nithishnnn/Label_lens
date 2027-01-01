@@ -70,6 +70,6 @@ class ComplianceResult(BaseModel):
     missing_information: List[MissingField] = Field(default_factory=list, description="Missing statutory declarations.")
     reasoning: str = Field(..., description="Detailed, explainable legal reasoning narrative citing FSSAI evidence.")
     confidence: float = Field(..., ge=0.0, le=1.0, description="Model confidence score in the evaluation (0.0 to 1.0).")
-    model_used: Optional[str] = Field("Qwen2.5", description="LLM model identifier used for analysis.")
+    model_used: Optional[str] = Field("Google Gemini", description="AI model identifier used for analysis.")
     audit_timestamp: Optional[str] = Field(None, description="ISO timestamp of audit generation.")
 

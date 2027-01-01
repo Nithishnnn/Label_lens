@@ -19,10 +19,9 @@ export default function AboutView({ onNavigateToScanner }) {
     {
       category: 'AI Reasoning & Statutory Intelligence',
       items: [
-        { name: 'ChromaDB Vector Store', role: 'Dense semantic vector database indexing 2,241 FSSAI Gazette regulations', icon: Database, color: 'text-purple-500' },
-        { name: 'BAAI/bge-small-en-v1.5', role: '384-dimensional dense semantic sentence embeddings for clause matching', icon: Cpu, color: 'text-indigo-500' },
-        { name: 'Statutory Reasoning Engine', role: 'Multimodal zero-hallucination statutory grounding & compliance reasoning', icon: Sparkles, color: 'text-emerald-500' },
-        { name: 'Local Offline Engine', role: 'Fallback inference engine supporting fully offline deployments', icon: Server, color: 'text-rose-500' },
+        { name: 'Google Gemini API (google-genai)', role: 'Multimodal label analysis cross-checking extracted OCR text and packaging images', icon: Sparkles, color: 'text-blue-600' },
+        { name: 'ChromaDB Vector Store (Optional)', role: 'Dense semantic vector database for FSSAI Gazette clause retrieval when configured', icon: Database, color: 'text-indigo-500' },
+        { name: 'FSSAI Deterministic Rule Engine', role: 'Transparent physical nutrition validation and statutory clause verification fallback', icon: Server, color: 'text-emerald-600' },
       ]
     },
     {

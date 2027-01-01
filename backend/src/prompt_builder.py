@@ -4,7 +4,7 @@ src/prompt_builder.py
 Module: Grounded Prompt Builder for AI Compliance Engine
 Project: LabelLens – AI Powered Food Label Auditor (Part 6: AI Compliance Engine)
 Description:
-    Constructs high-precision, grounded prompts for local LLMs (Qwen2.5 / Llama3.1)
+    Constructs high-precision, grounded prompts for Google Gemini AI
     to perform explainable regulatory audits without hallucination.
     
     Prompt Engineering Principles:

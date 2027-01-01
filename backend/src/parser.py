@@ -463,8 +463,8 @@ def extract_mfg_date(text: str) -> str:
         Detected date string or 'Not Available'.
     """
     patterns = [
-        r"(?:Mfg\s*Date|Date\s*of\s*Mfg|Manufactured|PKD|Packed|Packaging\s*Date|Mfd)\s*[:.-]?\s*([0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{2,4})",
-        r"(?:Mfg\s*Date|Date\s*of\s*Mfg|PKD|Packed)\s*[:.-]?\s*([A-Za-z]{3,9}\s*[0-9]{4}|[0-9]{1,2}\s*[A-Za-z]{3,9}\s*[0-9]{2,4})"
+        r"(?:Mfg\.?\s*Date|Date\s*of\s*Mfg\.?|Manufactured|Mfg\.?|PKD|Packed|Packaging\s*Date|Mfd\.?)\s*[:.-]?\s*([0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{2,4})",
+        r"(?:Mfg\.?\s*Date|Date\s*of\s*Mfg\.?|Mfg\.?|PKD|Packed|Mfd\.?)\s*[:.-]?\s*([A-Za-z]{3,9}\s*[0-9]{4}|[0-9]{1,2}\s*[A-Za-z]{3,9}\s*[0-9]{2,4}|[0-9]{1,2}[./-][0-9]{4})"
     ]
     for p in patterns:
         match = re.search(p, text, re.IGNORECASE)

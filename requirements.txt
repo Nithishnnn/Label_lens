@@ -1,5 +1,11 @@
 # LabelLens - AI Powered Food Label Auditor
-# Comprehensive Dependencies (Part 1 - Part 8)
+# Comprehensive Dependencies (Parts 1 - 9 + REST API Server)
+# NOTE: PaddlePaddle 2.6.2 / PaddleOCR 2.8.1 require Python 3.10 - 3.12 (recommended: Python 3.11)
+
+# Backend REST API Server (backend/app.py & backend/run_server.py)
+starlette>=0.37.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
 
 # Web Application & Interactive Dashboard (Part 1 & Part 8)
 streamlit>=1.32.0
@@ -22,6 +28,9 @@ pymupdf4llm>=0.0.17
 pypdf>=4.0.0
 tqdm>=4.65.0
 
+# Google Gemini AI SDK (Primary Multimodal Analysis & Compliance Reasoning)
+google-genai>=1.0.0
+
 # AI Compliance Engine & Structured Validation (Part 6)
 pydantic>=2.0.0
 requests>=2.28.0
@@ -31,3 +40,6 @@ reportlab>=4.0.0
 
 # Regulatory Complaint, Email & WhatsApp Integration (Part 9)
 python-dotenv>=1.0.0
+
+# Supabase Database, Auth & Storage SDK
+supabase>=2.10.0

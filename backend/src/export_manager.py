@@ -183,7 +183,7 @@ class ExportManager:
         c_id = complaint_obj.get("complaint_id", "complaint")
         insp_meta = complaint_obj.get("inspection_details", {})
 
-        # Provide synthesized fallbacks if raw models are omitted
+        # Provide minimal grounded defaults only when raw models are omitted
         if label_data is None:
             prod = complaint_obj.get("product_details", {})
             label_data = {
@@ -191,7 +191,7 @@ class ExportManager:
                     "product_name": prod.get("product_name", "Packaged Product"),
                     "brand_name": prod.get("brand", "N/A"),
                     "net_quantity": prod.get("net_quantity", "N/A"),
-                    "dietary_type": "Vegetarian",
+                    "dietary_type": prod.get("dietary_type", "Not Declared"),
                     "manufacturer_details": prod.get("manufacturer", "N/A")
                 },
                 "regulatory_details": {
@@ -207,8 +207,8 @@ class ExportManager:
         if compliance_data is None:
             compliance_data = {
                 "is_compliant": len(complaint_obj.get("detailed_violations", [])) == 0,
-                "overall_status": complaint_obj.get("status", "Non-Compliant"),
-                "compliance_score": 50 if complaint_obj.get("detailed_violations") else 95,
+                "overall_status": complaint_obj.get("status", "Pending Review"),
+                "compliance_score": None,
                 "violations": [
                     {
                         "issue": v.get("issue", "Violation"),
@@ -224,9 +224,9 @@ class ExportManager:
 
         if health_data is None:
             health_data = {
-                "overall_health_risk": "Moderate",
-                "health_score": 65.0,
-                "hazard_tier": "Moderate Risk",
+                "overall_health_risk": "Not Evaluated",
+                "health_score": None,
+                "hazard_tier": "Not Evaluated",
                 "high_nutrients": [],
                 "health_warnings": [],
                 "demographic_alerts": []
